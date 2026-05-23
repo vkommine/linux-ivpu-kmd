@@ -60,14 +60,12 @@ static struct {
 	{ IVPU_HW_IP_40XX, "vpu_40xx.bin" },
 	{ IVPU_HW_IP_40XX, "intel/vpu/vpu_40xx_v0.0.bin" },
 	{ IVPU_HW_IP_50XX, "vpu_50xx.bin" },
-	{ IVPU_HW_IP_50XX, "intel/vpu/vpu_50xx_v1.bin" },
 	{ IVPU_HW_IP_50XX, "intel/vpu/vpu_50xx_v0.0.bin" },
 };
 
 /* Production fw_names from the table above */
 MODULE_FIRMWARE("intel/vpu/vpu_37xx_v0.0.bin");
 MODULE_FIRMWARE("intel/vpu/vpu_40xx_v0.0.bin");
-MODULE_FIRMWARE("intel/vpu/vpu_50xx_v1.bin");
 MODULE_FIRMWARE("intel/vpu/vpu_50xx_v0.0.bin");
 
 static int ivpu_fw_request(struct ivpu_device *vdev)
@@ -336,7 +334,7 @@ static int ivpu_fw_mem_init(struct ivpu_device *vdev)
 	}
 
 	fw->mem_log_crit = ivpu_bo_create_global(vdev, IVPU_FW_CRITICAL_BUFFER_SIZE,
-						 DRM_IVPU_BO_CACHED | DRM_IVPU_BO_MAPPABLE);
+						 DRM_IVPU_BO_WC | DRM_IVPU_BO_MAPPABLE);
 	if (!fw->mem_log_crit) {
 		ivpu_err(vdev, "Failed to create critical log buffer\n");
 		ret = -ENOMEM;
@@ -349,7 +347,7 @@ static int ivpu_fw_mem_init(struct ivpu_device *vdev)
 		log_verb_size = IVPU_FW_VERBOSE_BUFFER_SMALL_SIZE;
 
 	fw->mem_log_verb = ivpu_bo_create_global(vdev, log_verb_size,
-						 DRM_IVPU_BO_CACHED | DRM_IVPU_BO_MAPPABLE);
+						 DRM_IVPU_BO_WC | DRM_IVPU_BO_MAPPABLE);
 	if (!fw->mem_log_verb) {
 		ivpu_err(vdev, "Failed to create verbose log buffer\n");
 		ret = -ENOMEM;
@@ -526,6 +524,14 @@ static void ivpu_fw_boot_params_print(struct ivpu_device *vdev, struct vpu_boot_
 		 boot_params->trace_destination_mask);
 	ivpu_dbg(vdev, FW_BOOT, "boot_params.trace_hw_component_mask = 0x%llx\n",
 		 boot_params->trace_hw_component_mask);
+	ivpu_dbg(vdev, FW_BOOT, "boot_params.crit_tracing_buff_addr = 0x%llx\n",
+		 boot_params->crit_tracing_buff_addr);
+	ivpu_dbg(vdev, FW_BOOT, "boot_params.crit_tracing_buff_size = 0x%x\n",
+		 boot_params->crit_tracing_buff_size);
+	ivpu_dbg(vdev, FW_BOOT, "boot_params.verbose_tracing_buff_addr = 0x%llx\n",
+		 boot_params->verbose_tracing_buff_addr);
+	ivpu_dbg(vdev, FW_BOOT, "boot_params.verbose_tracing_buff_size = 0x%x\n",
+		 boot_params->verbose_tracing_buff_size);
 	ivpu_dbg(vdev, FW_BOOT, "boot_params.boot_type = 0x%x\n",
 		 boot_params->boot_type);
 	ivpu_dbg(vdev, FW_BOOT, "boot_params.punit_telemetry_sram_base = 0x%llx\n",
@@ -548,6 +554,38 @@ static void ivpu_fw_boot_params_print(struct ivpu_device *vdev, struct vpu_boot_
 		 boot_params->system_time_us);
 	ivpu_dbg(vdev, FW_BOOT, "boot_params.power_profile = 0x%x\n",
 		 boot_params->power_profile);
+}
+
+/*
+ * Write host_canary_start to the KMD-allocated log BOs before NPU boot.
+ *
+ * FW's isTracingBufferIntact() checks host_canary_start before it initialises
+ * the tracing buffer (writing vpu_canary_start and the buffer header).  Without
+ * this write the FW silently skips initialisation and produces no log output.
+ *
+ * Note: on PoC/dev builds (CONFIG_USE_DEFAULT_BOOT_CONFIG) FW overwrites
+ * boot_params->crit/verbose_tracing_buff_addr with the addresses of its own
+ * static buffers inside fw->mem.  ivpu_fw_log_print() reads those fields at
+ * log-read time so it follows the FW's actual choice regardless.
+ */
+static void ivpu_fw_log_init_canaries(struct ivpu_device *vdev)
+{
+	struct vpu_tracing_buffer_header *hdr;
+
+	hdr = ivpu_bo_vaddr(vdev->fw->mem_log_crit);
+	if (hdr) {
+		hdr->host_canary_start = VPU_TRACING_BUFFER_CANARY;
+		ivpu_dbg(vdev, FW_BOOT, "Wrote host_canary to log_crit vaddr=%px\n", hdr);
+	}
+
+	hdr = ivpu_bo_vaddr(vdev->fw->mem_log_verb);
+	if (hdr) {
+		hdr->host_canary_start = VPU_TRACING_BUFFER_CANARY;
+		ivpu_dbg(vdev, FW_BOOT, "Wrote host_canary to log_verb vaddr=%px\n", hdr);
+	}
+
+	/* Flush WC writes before NPU boot reads the buffer headers. */
+	wmb();
 }
 
 void ivpu_fw_boot_params_setup(struct ivpu_device *vdev, struct vpu_boot_params *boot_params)
@@ -635,10 +673,7 @@ void ivpu_fw_boot_params_setup(struct ivpu_device *vdev, struct vpu_boot_params 
 	boot_params->crit_tracing_buff_size = ivpu_bo_size(vdev->fw->mem_log_crit);
 	boot_params->verbose_tracing_buff_addr = vdev->fw->mem_log_verb->vpu_addr;
 	boot_params->verbose_tracing_buff_size = ivpu_bo_size(vdev->fw->mem_log_verb);
-
-	boot_params->punit_telemetry_sram_base = ivpu_hw_telemetry_offset_get(vdev);
-	boot_params->punit_telemetry_sram_size = ivpu_hw_telemetry_size_get(vdev);
-	boot_params->vpu_telemetry_enable = ivpu_hw_telemetry_enable_get(vdev);
+	ivpu_fw_log_init_canaries(vdev);
 	boot_params->vpu_scheduling_mode = vdev->fw->sched_mode;
 	if (vdev->fw->sched_mode == VPU_SCHEDULING_MODE_HW)
 		boot_params->vpu_focus_present_timer_ms = IVPU_FOCUS_PRESENT_TIMER_MS;

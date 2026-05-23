@@ -36,6 +36,9 @@ static int fw_log_from_bo(struct ivpu_device *vdev, struct ivpu_bo *bo, u32 *off
 
 	log = ivpu_bo_vaddr(bo) + *offset;
 
+	ivpu_dbg(vdev, FW_BOOT, "fw_log canary check: host=0x%08x vpu=0x%08x (expect 0x%08x)\n",
+		 log->host_canary_start, log->vpu_canary_start, VPU_TRACING_BUFFER_CANARY);
+
 	if (log->vpu_canary_start != VPU_TRACING_BUFFER_CANARY)
 		return -EINVAL;
 
@@ -121,12 +124,44 @@ static void fw_log_print_buffer(struct vpu_tracing_buffer_header *log, const cha
 	drm_printf(p, "==== %s \"%s\" log end   ====\n", prefix, log->name);
 }
 
+/*
+ * When the FW is built with CONFIG_USE_DEFAULT_BOOT_CONFIG (dev/PoC builds),
+ * InitTracing() overwrites boot_params->crit/verbose_tracing_buff_addr with
+ * the addresses of its own statically-allocated buffers embedded in fw->mem.
+ * Those buffers are written via DUCA (cache-bypass), so they are immediately
+ * visible via the WC-mapped fw->mem BO.  We therefore always look up the
+ * actual buffer VPU address from boot_params at runtime and resolve it to an
+ * offset within fw->mem.
+ */
+/*
+ * Resolve a VPU-side trace buffer address to a byte offset within fw->mem.
+ * Returns ivpu_bo_size(fw->mem) on error so callers' fw_log_from_bo() loops
+ * immediately terminate (the size-check guard fires before any canary read).
+ */
+static u32
+fw_log_get_buf_offset(struct ivpu_device *vdev, u64 buf_vpu_addr)
+{
+	struct ivpu_bo *bo = vdev->fw->mem;
+	u64 bo_base = bo->vpu_addr;
+	u32 bo_size = ivpu_bo_size(bo);
+
+	if (!buf_vpu_addr || buf_vpu_addr < bo_base ||
+	    buf_vpu_addr >= bo_base + bo_size) {
+		ivpu_dbg(vdev, FW_BOOT,
+			 "fw_log: trace buf 0x%016llx outside fw->mem [0x%016llx, 0x%016llx)\n",
+			 buf_vpu_addr, bo_base, bo_base + bo_size);
+		return bo_size; /* causes fw_log_from_bo() to return -EINVAL immediately */
+	}
+	return (u32)(buf_vpu_addr - bo_base);
+}
+
 static void
 fw_log_print_all_in_bo(struct ivpu_device *vdev, const char *name,
-		       struct ivpu_bo *bo, bool only_new_msgs, struct drm_printer *p)
+		       struct ivpu_bo *bo, u32 start_offset,
+		       bool only_new_msgs, struct drm_printer *p)
 {
 	struct vpu_tracing_buffer_header *log;
-	u32 next = 0;
+	u32 next = start_offset;
 
 	while (fw_log_from_bo(vdev, bo, &next, &log) == 0)
 		fw_log_print_buffer(log, name, only_new_msgs, p);
@@ -134,23 +169,45 @@ fw_log_print_all_in_bo(struct ivpu_device *vdev, const char *name,
 
 void ivpu_fw_log_print(struct ivpu_device *vdev, bool only_new_msgs, struct drm_printer *p)
 {
-	fw_log_print_all_in_bo(vdev, "NPU critical", vdev->fw->mem_log_crit, only_new_msgs, p);
-	fw_log_print_all_in_bo(vdev, "NPU verbose", vdev->fw->mem_log_verb, only_new_msgs, p);
+	struct vpu_boot_params *bp = ivpu_bo_vaddr(vdev->fw->mem);
+	u32 crit_off, verb_off;
+
+	/*
+	 * FW writes boot_params (including crit/verbose_tracing_buff_addr) via
+	 * DUCA (cache-bypass stores).  fw->mem is WC-mapped, so those stores are
+	 * immediately visible through the CPU's WC read path — but only after a
+	 * read memory barrier that orders our load after any prior WC flushes.
+	 */
+	rmb();
+
+	crit_off = fw_log_get_buf_offset(vdev, bp->crit_tracing_buff_addr);
+	verb_off = fw_log_get_buf_offset(vdev, bp->verbose_tracing_buff_addr);
+
+	ivpu_dbg(vdev, FW_BOOT,
+		 "fw_log: crit_tracing=0x%016llx (off=0x%x) verb_tracing=0x%016llx (off=0x%x)\n",
+		 bp->crit_tracing_buff_addr, crit_off,
+		 bp->verbose_tracing_buff_addr, verb_off);
+
+	fw_log_print_all_in_bo(vdev, "NPU critical", vdev->fw->mem, crit_off, only_new_msgs, p);
+	fw_log_print_all_in_bo(vdev, "NPU verbose", vdev->fw->mem, verb_off, only_new_msgs, p);
 }
 
 void ivpu_fw_log_mark_read(struct ivpu_device *vdev)
 {
+	struct vpu_boot_params *bp = ivpu_bo_vaddr(vdev->fw->mem);
 	struct vpu_tracing_buffer_header *log;
 	u32 next;
 
-	next = 0;
-	while (fw_log_from_bo(vdev, vdev->fw->mem_log_crit, &next, &log) == 0) {
+	rmb(); /* as in ivpu_fw_log_print(): order load of boot_params after WC flush */
+
+	next = fw_log_get_buf_offset(vdev, bp->crit_tracing_buff_addr);
+	while (fw_log_from_bo(vdev, vdev->fw->mem, &next, &log) == 0) {
 		log->read_index = READ_ONCE(log->write_index);
 		log->read_wrap_count = READ_ONCE(log->wrap_count);
 	}
 
-	next = 0;
-	while (fw_log_from_bo(vdev, vdev->fw->mem_log_verb, &next, &log) == 0) {
+	next = fw_log_get_buf_offset(vdev, bp->verbose_tracing_buff_addr);
+	while (fw_log_from_bo(vdev, vdev->fw->mem, &next, &log) == 0) {
 		log->read_index = READ_ONCE(log->write_index);
 		log->read_wrap_count = READ_ONCE(log->wrap_count);
 	}
@@ -158,17 +215,20 @@ void ivpu_fw_log_mark_read(struct ivpu_device *vdev)
 
 void ivpu_fw_log_reset(struct ivpu_device *vdev)
 {
+	struct vpu_boot_params *bp = ivpu_bo_vaddr(vdev->fw->mem);
 	struct vpu_tracing_buffer_header *log;
 	u32 next;
 
-	next = 0;
-	while (fw_log_from_bo(vdev, vdev->fw->mem_log_crit, &next, &log) == 0) {
+	rmb(); /* as in ivpu_fw_log_print(): order load of boot_params after WC flush */
+
+	next = fw_log_get_buf_offset(vdev, bp->crit_tracing_buff_addr);
+	while (fw_log_from_bo(vdev, vdev->fw->mem, &next, &log) == 0) {
 		log->read_index = 0;
 		log->read_wrap_count = 0;
 	}
 
-	next = 0;
-	while (fw_log_from_bo(vdev, vdev->fw->mem_log_verb, &next, &log) == 0) {
+	next = fw_log_get_buf_offset(vdev, bp->verbose_tracing_buff_addr);
+	while (fw_log_from_bo(vdev, vdev->fw->mem, &next, &log) == 0) {
 		log->read_index = 0;
 		log->read_wrap_count = 0;
 	}
