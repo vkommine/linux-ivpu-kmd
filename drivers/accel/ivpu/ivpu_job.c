@@ -150,7 +150,8 @@ static int ivpu_hws_cmdq_init(struct ivpu_file_priv *file_priv, struct ivpu_cmdq
 
 	ret = ivpu_jsm_hws_create_cmdq(vdev, file_priv->ctx.id, file_priv->ctx.id, cmdq->id,
 				       task_pid_nr(current), engine,
-				       cmdq->mem->vpu_addr, ivpu_bo_size(cmdq->mem));
+				       cmdq->mem->vpu_addr, ivpu_bo_size(cmdq->mem),
+				       cmdq->is_persistent);
 	if (ret)
 		return ret;
 
@@ -898,6 +899,12 @@ int ivpu_cmdq_create_ioctl(struct drm_device *dev, void *data, struct drm_file *
 	if (args->priority > DRM_IVPU_JOB_PRIORITY_REALTIME)
 		return -EINVAL;
 
+	if (args->flags & ~(DRM_IVPU_CMDQ_FLAG_TURBO | DRM_IVPU_CMDQ_FLAG_PERSISTENT))
+		return -EINVAL;
+
+	if (args->_pad != 0)
+		return -EINVAL;
+
 	ret = ivpu_rpm_get(vdev);
 	if (ret < 0)
 		return ret;
@@ -905,9 +912,10 @@ int ivpu_cmdq_create_ioctl(struct drm_device *dev, void *data, struct drm_file *
 	mutex_lock(&file_priv->lock);
 
 	cmdq = ivpu_cmdq_create(file_priv, ivpu_job_to_jsm_priority(args->priority), false);
-	if (cmdq)
-		args->cmdq_id = cmdq->id;
-
+        if (cmdq) {
+                cmdq->is_persistent = !!(args->flags & DRM_IVPU_CMDQ_FLAG_PERSISTENT);
+                args->cmdq_id = cmdq->id;
+        }
 	mutex_unlock(&file_priv->lock);
 
 	ivpu_rpm_put(vdev);

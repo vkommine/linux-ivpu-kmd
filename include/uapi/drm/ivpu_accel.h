@@ -470,20 +470,32 @@ struct drm_ivpu_metric_streamer_get_data {
 /**
  * struct drm_ivpu_cmdq_create - Create command queue for job submission
  */
+
+/* Flags for drm_ivpu_cmdq_create.flags */
+#define DRM_IVPU_CMDQ_FLAG_TURBO       (1u << 0) /* 0x00000001: request turbo mode scheduling */
+#define DRM_IVPU_CMDQ_FLAG_PERSISTENT  (1u << 1) /* 0x00000002: persistent CmdQ (hold tile between inferences) */
+
 struct drm_ivpu_cmdq_create {
-	/** @cmdq_id: Returned ID of created command queue */
-	__u32 cmdq_id;
-	/**
-	 * @priority:
-	 *
-	 * Priority to be set for related job command queue, can be one of the following:
-	 * %DRM_IVPU_JOB_PRIORITY_DEFAULT
-	 * %DRM_IVPU_JOB_PRIORITY_IDLE
-	 * %DRM_IVPU_JOB_PRIORITY_NORMAL
-	 * %DRM_IVPU_JOB_PRIORITY_FOCUS
-	 * %DRM_IVPU_JOB_PRIORITY_REALTIME
-	 */
-	__u32 priority;
+        /** @cmdq_id: Returned ID of created command queue */
+        __u32 cmdq_id;
+        /**
+         * @priority:
+         *
+         * Priority to be set for related job command queue, can be one of the following:
+         * %DRM_IVPU_JOB_PRIORITY_DEFAULT
+         * %DRM_IVPU_JOB_PRIORITY_IDLE
+         * %DRM_IVPU_JOB_PRIORITY_NORMAL
+         * %DRM_IVPU_JOB_PRIORITY_FOCUS
+         * %DRM_IVPU_JOB_PRIORITY_REALTIME
+         */
+        __u32 priority;
+        /**
+         * @flags: Bitmask of DRM_IVPU_CMDQ_FLAG_* flags.
+         * Unknown flags must be zero.
+         */
+        __u32 flags;
+        /** @_pad: Reserved, must be zero */
+        __u32 _pad;
 };
 
 /**

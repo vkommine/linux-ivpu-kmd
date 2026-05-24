@@ -281,20 +281,24 @@ int ivpu_jsm_pwr_d0i3_enter(struct ivpu_device *vdev)
 }
 
 int ivpu_jsm_hws_create_cmdq(struct ivpu_device *vdev, u32 ctx_id, u32 cmdq_group, u32 cmdq_id,
-			     u32 pid, u32 engine, u64 cmdq_base, u32 cmdq_size)
+                             u32 pid, u32 engine, u64 cmdq_base, u32 cmdq_size,
+                             bool is_persistent)
 {
-	struct vpu_jsm_msg req = { .type = VPU_JSM_MSG_CREATE_CMD_QUEUE };
-	struct vpu_jsm_msg resp;
-	int ret;
+        struct vpu_jsm_msg req = { .type = VPU_JSM_MSG_CREATE_CMD_QUEUE };
+        struct vpu_jsm_msg resp;
+        int ret;
 
-	req.payload.hws_create_cmdq.host_ssid = ctx_id;
-	req.payload.hws_create_cmdq.process_id = pid;
-	req.payload.hws_create_cmdq.engine_idx = engine;
-	req.payload.hws_create_cmdq.cmdq_group = cmdq_group;
-	req.payload.hws_create_cmdq.cmdq_id = cmdq_id;
-	req.payload.hws_create_cmdq.cmdq_base = cmdq_base;
-	req.payload.hws_create_cmdq.cmdq_size = cmdq_size;
-
+        req.payload.hws_create_cmdq.host_ssid = ctx_id;
+        req.payload.hws_create_cmdq.process_id = pid;
+        req.payload.hws_create_cmdq.engine_idx = engine;
+        req.payload.hws_create_cmdq.cmdq_group = cmdq_group;
+        req.payload.hws_create_cmdq.cmdq_id = cmdq_id;
+        req.payload.hws_create_cmdq.cmdq_base = cmdq_base;
+        req.payload.hws_create_cmdq.cmdq_size = cmdq_size;
+        /* VPU_CMDQ_FLAG_PERSISTENT = BIT(0) in reserved_0 (IPC field namespace;
+         * separate from DRM_IVPU_CMDQ_FLAG_* user-space bits). TURBO is set via
+         * VPU_JOB_QUEUE_FLAGS_TURBO_MODE in job_queue->header.flags — no conflict. */
+        req.payload.hws_create_cmdq.reserved_0 = is_persistent ? 1u : 0u;
 	ret = ivpu_ipc_send_receive(vdev, &req, VPU_JSM_MSG_CREATE_CMD_QUEUE_RSP, &resp,
 				    VPU_IPC_CHAN_ASYNC_CMD, vdev->timeout.jsm);
 	if (ret)

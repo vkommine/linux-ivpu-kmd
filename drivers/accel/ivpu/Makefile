@@ -26,6 +26,11 @@ obj-$(CONFIG_DRM_ACCEL_IVPU) += intel_vpu.o
 
 subdir-ccflags-$(CONFIG_DRM_ACCEL_IVPU_DEBUG) += -DDEBUG
 
+# IVPU_KMD_INCLUDE must be set to the linux-ivpu-kmd/include directory.
+ifneq ($(IVPU_KMD_INCLUDE),)
+LINUXINCLUDE := -I$(IVPU_KMD_INCLUDE) $(LINUXINCLUDE)
+endif
+
 CFLAGS_ivpu_trace_points.o = -I$(src)
 
 # Override system UAPI headers with our local ones (prepend to include search path)

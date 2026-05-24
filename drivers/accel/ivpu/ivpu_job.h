@@ -32,18 +32,18 @@ struct ivpu_cmdq {
 	u32 db_id;
 	u8 priority;
 	bool is_legacy;
-	/** @umq_enabled: True when UMQ fast path is active for this cmdq */
-	bool umq_enabled;
-};
+        /** @umq_enabled: True when UMQ fast path is active for this cmdq */
+        bool umq_enabled;
+        bool is_persistent;  /* CmdQ created with DRM_IVPU_CMDQ_FLAG_PERSISTENT */
 
 /**
  * struct ivpu_job - KMD object that represents batchbuffer / DMA buffer.
  * Each batch / DMA buffer is a job to be submitted and executed by the VPU FW.
  * This is a unit of execution, and be tracked by the job_id for
  * any status reporting from VPU FW through IPC JOB RET/DONE message.
- * @file_priv:		  The client that submitted this job
- * @job_id:		  Job ID for KMD tracking and job status reporting from VPU FW
- * @status:		  Status of the Job from IPC JOB RET/DONE message
+ * @file_priv:            The client that submitted this job
+ * @job_id:               Job ID for KMD tracking and job status reporting from VPU FW
+ * @status:               Status of the Job from IPC JOB RET/DONE message
  * @batch_buffer:	  CPU vaddr points to the batch buffer memory allocated for the job
  * @submit_status_offset: Offset within batch buffer where job completion handler
 			  will update the job status
